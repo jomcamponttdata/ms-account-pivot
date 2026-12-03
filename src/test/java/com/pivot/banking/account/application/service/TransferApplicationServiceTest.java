@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.pivot.banking.account.application.port.in.AccountUseCases.TransferCommand;
 import com.pivot.banking.account.application.port.in.AccountUseCases.TransferReceipt;
+import com.pivot.banking.account.application.port.out.AccountEventPublisher;
 import com.pivot.banking.account.application.port.out.AccountRepositoryPort;
 import com.pivot.banking.account.application.port.out.CreditCardGateway;
 import com.pivot.banking.account.application.port.out.CustomerGateway;
@@ -63,6 +64,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class TransferApplicationServiceTest {
 
   @Mock private AccountRepositoryPort repository;
+  @Mock private AccountEventPublisher events;
   @Mock private CustomerGateway customers;
   @Mock private CreditCardGateway creditCards;
   @Mock private MovementGateway movements;
@@ -85,6 +87,7 @@ class TransferApplicationServiceTest {
   private AccountApplicationService newService(ExcessMovementFeePolicyFactory fees) {
     return new AccountApplicationService(
         repository,
+        events,
         customers,
         creditCards,
         movements,

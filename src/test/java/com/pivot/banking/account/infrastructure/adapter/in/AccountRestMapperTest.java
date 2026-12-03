@@ -1,7 +1,9 @@
 package com.pivot.banking.account.infrastructure.adapter.in;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.pivot.banking.account.adapter.in.dto.AccountCreateRequest;
@@ -128,6 +130,49 @@ class AccountRestMapperTest {
     assertEquals(new Money(new BigDecimal("300.00"), "USD"), explicitCommand.minimumDailyAverage());
     assertEquals(new Money(new BigDecimal("100.00"), "PEN"), defaultCommand.minimumDailyAverage());
     assertNull(omittedCommand.minimumDailyAverage());
+  }
+
+  @Test
+  void mapsPrimaryFlagWithExplicitNullAndDefaultValues() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var savingsPrimary = new SavingsAccountCreateRequest();
+    savingsPrimary.setHolders(List.of(holder));
+    savingsPrimary.setCurrency("PEN");
+    savingsPrimary.setMaxMonthlyMovements(10);
+    savingsPrimary.setPrimary(true);
+    var savingsNull = new SavingsAccountCreateRequest();
+    savingsNull.setHolders(List.of(holder));
+    savingsNull.setCurrency("PEN");
+    savingsNull.setMaxMonthlyMovements(10);
+    savingsNull.setPrimary(null);
+    var checkingPrimary = new CheckingAccountCreateRequest();
+    checkingPrimary.setHolders(List.of(holder));
+    checkingPrimary.setCurrency("PEN");
+    checkingPrimary.setMaintenanceFee(new BigDecimal("2.50"));
+    checkingPrimary.setPrimary(true);
+    var checkingDefault = new CheckingAccountCreateRequest();
+    checkingDefault.setHolders(List.of(holder));
+    checkingDefault.setCurrency("PEN");
+    checkingDefault.setMaintenanceFee(new BigDecimal("2.50"));
+    var fixedTerm = new FixedTermAccountCreateRequest();
+    fixedTerm.setHolders(List.of(holder));
+    fixedTerm.setCurrency("PEN");
+    fixedTerm.setAllowedMovementDay(15);
+
+    // Act
+    var savingsPrimaryCommand = mapper.toCreateCommand(savingsPrimary);
+    var savingsNullCommand = mapper.toCreateCommand(savingsNull);
+    var checkingPrimaryCommand = mapper.toCreateCommand(checkingPrimary);
+    var checkingDefaultCommand = mapper.toCreateCommand(checkingDefault);
+    var fixedTermCommand = mapper.toCreateCommand(fixedTerm);
+
+    // Assert
+    assertTrue(savingsPrimaryCommand.primary());
+    assertFalse(savingsNullCommand.primary());
+    assertTrue(checkingPrimaryCommand.primary());
+    assertFalse(checkingDefaultCommand.primary());
+    assertFalse(fixedTermCommand.primary());
   }
 
   @Test

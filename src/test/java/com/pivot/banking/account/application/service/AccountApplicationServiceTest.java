@@ -1,9 +1,12 @@
 package com.pivot.banking.account.application.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -12,12 +15,15 @@ import static org.mockito.Mockito.when;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccountCommand;
 import com.pivot.banking.account.application.port.in.AccountUseCases.OperationCommand;
 import com.pivot.banking.account.application.port.in.AccountUseCases.UpdateAccountCommand;
+import com.pivot.banking.account.application.port.out.AccountEventPublisher;
 import com.pivot.banking.account.application.port.out.AccountRepositoryPort;
 import com.pivot.banking.account.application.port.out.CreditCardGateway;
 import com.pivot.banking.account.application.port.out.CustomerGateway;
 import com.pivot.banking.account.application.port.out.MovementGateway;
 import com.pivot.banking.account.domain.Account;
 import com.pivot.banking.account.domain.AccountFilter;
+import com.pivot.banking.account.domain.AccountOpenedEvent;
+import com.pivot.banking.account.domain.AccountPrimaryChangedEvent;
 import com.pivot.banking.account.domain.AccountType;
 import com.pivot.banking.account.domain.CustomerProfile;
 import com.pivot.banking.account.domain.CustomerSnapshot;
@@ -68,6 +74,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class AccountApplicationServiceTest {
 
   @Mock private AccountRepositoryPort repository;
+  @Mock private AccountEventPublisher events;
   @Mock private CustomerGateway customers;
   @Mock private CreditCardGateway creditCards;
   @Mock private MovementGateway movements;
@@ -98,6 +105,12 @@ class AccountApplicationServiceTest {
                 new FixedTermOperationRule()));
     openingMinimums = zeroOpeningMinimums();
     feePolicies = zeroExcessFees();
+    lenient()
+        .when(events.publishOpened(any(AccountOpenedEvent.class)))
+        .thenReturn(Completable.complete());
+    lenient()
+        .when(events.publishPrimaryChanged(any(AccountPrimaryChangedEvent.class)))
+        .thenReturn(Completable.complete());
     service = newService(openingMinimums, feePolicies);
   }
 
@@ -109,6 +122,7 @@ class AccountApplicationServiceTest {
       OpeningMinimumPolicyFactory minimums, ExcessMovementFeePolicyFactory fees) {
     return new AccountApplicationService(
         repository,
+        events,
         customers,
         creditCards,
         movements,
@@ -146,6 +160,47 @@ class AccountApplicationServiceTest {
   }
 
   @Test
+  void changePrimaryInvalidatesPreviousAndPublishesEvent() {
+    // Arrange
+    Account existing = account(new BigDecimal("100.00"), 3L).withPrimary(false);
+    Account previous = account(new BigDecimal("50.00"), 1L).withPrimary(true);
+    UUID holder = existing.holders().get(0);
+    when(repository.findById(existing.id())).thenReturn(Maybe.just(existing));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100))
+        .thenReturn(Flowable.just(previous, existing));
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.changePrimary(existing.id(), true, "corr-primary");
+
+    // Assert
+    Account updated = result.blockingGet();
+    assertTrue(updated.primary());
+    ArgumentCaptor<AccountPrimaryChangedEvent> captor =
+        ArgumentCaptor.forClass(AccountPrimaryChangedEvent.class);
+    verify(events).publishPrimaryChanged(captor.capture());
+    assertEquals(previous.id(), captor.getValue().previousPrimaryAccountId());
+    assertEquals(new BigDecimal("100.00"), captor.getValue().balance());
+    assertTrue(captor.getValue().primary());
+  }
+
+  @Test
+  void changePrimaryRejectsFixedTermAccount() {
+    // Arrange
+    Account existing =
+        account(AccountType.FIXED_TERM, new BigDecimal("100.00"), null, 10, null, 0L);
+    when(repository.findById(existing.id())).thenReturn(Maybe.just(existing));
+
+    // Act
+    var result = service.changePrimary(existing.id(), true, "corr");
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(repository, never()).save(any(Account.class));
+  }
+
+  @Test
   void createsPersonalSavingsAccountWithZeroBalance() {
     // Arrange
     UUID customerId = UUID.randomUUID();
@@ -172,12 +227,339 @@ class AccountApplicationServiceTest {
               assertEquals(AccountType.SAVINGS, account.accountType());
               assertEquals(BigDecimal.ZERO, account.balance().amount());
               assertEquals(List.of(customerId), account.holders());
+              assertFalse(account.primary());
               assertNotNull(account.createdAt());
               return true;
             })
         .assertComplete();
     verify(repository).save(any(Account.class));
     verify(customers).findById(customerId, "account-request-123");
+  }
+
+  @Test
+  void changePrimaryClearsFlagOnSavingsAccount() {
+    // Arrange
+    Account existing = account(new BigDecimal("100.00"), 3L).withPrimary(true);
+    when(repository.findById(existing.id())).thenReturn(Maybe.just(existing));
+    when(repository.findAll(any(AccountFilter.class), eq(0), eq(100))).thenReturn(Flowable.empty());
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.changePrimary(existing.id(), false, "corr-clear");
+
+    // Assert
+    result.test().assertValue(account -> !account.primary()).assertComplete();
+    verify(events).publishPrimaryChanged(any(AccountPrimaryChangedEvent.class));
+  }
+
+  @Test
+  void changePrimaryRejectsInconsistentMultiplePrimaries() {
+    // Arrange
+    Account existing = account(new BigDecimal("100.00"), 3L).withPrimary(false);
+    UUID holder = existing.holders().get(0);
+    Account first = account(new BigDecimal("50.00"), 1L).withPrimary(true);
+    Account second = account(new BigDecimal("50.00"), 1L).withPrimary(true);
+    when(repository.findById(existing.id())).thenReturn(Maybe.just(existing));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100))
+        .thenReturn(Flowable.just(first, second));
+    when(repository.save(any(Account.class))).thenReturn(Single.just(existing));
+
+    // Act
+    var result = service.changePrimary(existing.id(), true, "corr");
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(events, never()).publishPrimaryChanged(any(AccountPrimaryChangedEvent.class));
+  }
+
+  @Test
+  void changePrimaryRejectsUnknownAccount() {
+    // Arrange
+    when(repository.findById(any(UUID.class))).thenReturn(Maybe.empty());
+
+    // Act
+    var result = service.changePrimary(UUID.randomUUID(), true, "corr");
+
+    // Assert
+    result.test().assertError(com.pivot.banking.account.domain.exception.AccountNotFoundException.class);
+  }
+
+  @Test
+  void publishesOpenedEventAfterCreatingAccount() {
+    // Arrange
+    UUID customerId = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+                AccountType.SAVINGS, List.of(customerId), "PEN", null, 20, null, List.of())
+            .withCorrelationId("account-request-123");
+    when(customers.findById(eq(customerId), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(customerId, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(customerId, AccountType.SAVINGS), 0, 100))
+        .thenReturn(Flowable.empty());
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertComplete();
+    ArgumentCaptor<AccountOpenedEvent> captor = ArgumentCaptor.forClass(AccountOpenedEvent.class);
+    verify(events).publishOpened(captor.capture());
+    AccountOpenedEvent published = captor.getValue();
+    assertEquals(List.of(customerId), published.holders());
+    assertEquals(customerId, published.customerId());
+    assertEquals(AccountType.SAVINGS, published.accountType());
+    assertEquals("PEN", published.currency());
+    assertEquals(BigDecimal.ZERO, published.balance());
+    assertFalse(published.primary());
+    assertNotNull(published.createdAt());
+    assertEquals("account-request-123", published.correlationId());
+    verify(events, never()).publishPrimaryChanged(any(AccountPrimaryChangedEvent.class));
+  }
+
+  @Test
+  void publishesBothEventsWhenPrimaryAccountIsCreated() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+                AccountType.SAVINGS,
+                List.of(holder),
+                "PEN",
+                null,
+                20,
+                null,
+                List.of(),
+                null,
+                null,
+                null,
+                true)
+            .withCorrelationId("primary-request");
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100)).thenReturn(Flowable.empty());
+    when(repository.findAll(new AccountFilter(holder, AccountType.SAVINGS), 0, 100))
+        .thenReturn(Flowable.empty());
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertComplete();
+    verify(events).publishOpened(any(AccountOpenedEvent.class));
+    ArgumentCaptor<AccountPrimaryChangedEvent> captor =
+        ArgumentCaptor.forClass(AccountPrimaryChangedEvent.class);
+    verify(events).publishPrimaryChanged(captor.capture());
+    AccountPrimaryChangedEvent published = captor.getValue();
+    assertEquals(holder, published.customerId());
+    assertEquals(List.of(holder), published.holders());
+    assertEquals(AccountType.SAVINGS.name(), published.accountType());
+    assertTrue(published.primary());
+    assertNotNull(published.changedAt());
+    assertEquals("primary-request", published.correlationId());
+  }
+
+  @Test
+  void doesNotPublishEventsWhenCreationFails() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.SAVINGS,
+            List.of(holder),
+            "PEN",
+            null,
+            20,
+            null,
+            List.of(),
+            null,
+            null,
+            null,
+            true);
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100))
+        .thenReturn(Flowable.just(existingAccount(holder, AccountType.SAVINGS, true)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(repository, never()).save(any(Account.class));
+    verify(events, never()).publishOpened(any(AccountOpenedEvent.class));
+    verify(events, never()).publishPrimaryChanged(any(AccountPrimaryChangedEvent.class));
+  }
+
+  @Test
+  void createsPrimarySavingsAccountWhenHolderHasNone() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.SAVINGS,
+            List.of(holder),
+            "PEN",
+            null,
+            20,
+            null,
+            List.of(),
+            null,
+            null,
+            null,
+            true);
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100)).thenReturn(Flowable.empty());
+    when(repository.findAll(new AccountFilter(holder, AccountType.SAVINGS), 0, 100))
+        .thenReturn(Flowable.empty());
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result
+        .test()
+        .assertValueAt(
+            0,
+            account -> {
+              assertTrue(account.primary());
+              return true;
+            })
+        .assertComplete();
+    verify(repository).findAll(new AccountFilter(holder, null), 0, 100);
+    verify(repository).save(any(Account.class));
+  }
+
+  @Test
+  void rejectsSecondPrimaryForSameHolder() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.SAVINGS,
+            List.of(holder),
+            "PEN",
+            null,
+            20,
+            null,
+            List.of(),
+            null,
+            null,
+            null,
+            true);
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(holder, null), 0, 100))
+        .thenReturn(Flowable.just(existingAccount(holder, AccountType.SAVINGS, true)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(repository, never()).save(any(Account.class));
+  }
+
+  @Test
+  void rejectsPrimaryWhenAnyBusinessHolderAlreadyHasOne() {
+    // Arrange
+    UUID firstHolder = UUID.randomUUID();
+    UUID secondHolder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.CHECKING,
+            List.of(firstHolder, secondHolder),
+            "PEN",
+            new Money(new BigDecimal("2.50"), "PEN"),
+            null,
+            null,
+            List.of(),
+            null,
+            null,
+            null,
+            true);
+    when(customers.findById(eq(firstHolder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(firstHolder, CustomerType.BUSINESS, true)));
+    when(customers.findById(eq(secondHolder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(secondHolder, CustomerType.BUSINESS, true)));
+    when(repository.findAll(new AccountFilter(firstHolder, null), 0, 100))
+        .thenReturn(Flowable.just(existingAccount(firstHolder, AccountType.CHECKING, false)));
+    when(repository.findAll(new AccountFilter(secondHolder, null), 0, 100))
+        .thenReturn(Flowable.just(existingAccount(secondHolder, AccountType.CHECKING, true)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(repository, never()).save(any(Account.class));
+  }
+
+  @Test
+  void rejectsPrimaryFixedTermAccount() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.FIXED_TERM,
+            List.of(holder),
+            "PEN",
+            null,
+            null,
+            15,
+            List.of(),
+            null,
+            null,
+            null,
+            true);
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result.test().assertError(BusinessRuleViolationException.class);
+    verify(repository, never()).save(any(Account.class));
+    verify(repository, never()).findAll(any(AccountFilter.class), eq(0), eq(100));
+  }
+
+  @Test
+  void keepsNonPrimaryCreationUnchangedWhenHolderAlreadyHasPrimary() {
+    // Arrange
+    UUID holder = UUID.randomUUID();
+    var command =
+        new CreateAccountCommand(
+            AccountType.SAVINGS, List.of(holder), "PEN", null, 20, null, List.of());
+    when(customers.findById(eq(holder), any()))
+        .thenReturn(Maybe.just(new CustomerSnapshot(holder, CustomerType.PERSONAL, true)));
+    when(repository.findAll(new AccountFilter(holder, AccountType.SAVINGS), 0, 100))
+        .thenReturn(Flowable.just(existingAccount(holder, AccountType.CHECKING, true)));
+    when(repository.save(any(Account.class)))
+        .thenAnswer(invocation -> Single.just(invocation.getArgument(0)));
+
+    // Act
+    var result = service.create(command);
+
+    // Assert
+    result
+        .test()
+        .assertValueAt(
+            0,
+            account -> {
+              assertFalse(account.primary());
+              return true;
+            })
+        .assertComplete();
+    verify(repository, never()).findAll(new AccountFilter(holder, null), 0, 100);
+    verify(repository).save(any(Account.class));
   }
 
   @Test
@@ -1835,5 +2217,25 @@ class AccountApplicationServiceTest {
         period,
         0L,
         Instant.now());
+  }
+
+  private Account existingAccount(UUID holder, AccountType type, boolean primary) {
+    return new Account(
+        UUID.randomUUID(),
+        "1234567890123456",
+        type,
+        new Money(new BigDecimal("100.00"), "PEN"),
+        new Money(BigDecimal.ZERO, "PEN"),
+        List.of(holder),
+        CustomerType.PERSONAL,
+        List.of(),
+        type == AccountType.CHECKING ? new Money(BigDecimal.ZERO, "PEN") : null,
+        type == AccountType.SAVINGS ? 20 : null,
+        type == AccountType.FIXED_TERM ? 15 : null,
+        0,
+        YearMonth.from(LocalDate.now()),
+        0L,
+        Instant.now(),
+        primary);
   }
 }

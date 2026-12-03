@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.pivot.banking.account.application.port.in.AccountUseCases.ChangePrimaryAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccountCommand;
 import com.pivot.banking.account.application.port.in.AccountUseCases.DeleteAccount;
@@ -60,6 +61,7 @@ class AccountControllerTest {
   private static final String ACCOUNTS_URI = "/api/v1/accounts";
 
   @Mock private CreateAccount createAccountUseCase;
+  @Mock private ChangePrimaryAccount changePrimaryAccount;
   @Mock private GetAccounts getAccounts;
   @Mock private UpdateAccount updateAccountUseCase;
   @Mock private DeleteAccount deleteAccountUseCase;
@@ -69,7 +71,7 @@ class AccountControllerTest {
 
   @InjectMocks
   private AccountController controller =
-      new AccountController(null, null, null, null, null, null, new AccountRestMapper(), 0, 20);
+      new AccountController(null, null, null, null, null, null, null, new AccountRestMapper(), 0, 20);
 
   private WebTestClient webTestClient;
 
@@ -78,6 +80,7 @@ class AccountControllerTest {
     controller =
         new AccountController(
             createAccountUseCase,
+            changePrimaryAccount,
             getAccounts,
             updateAccountUseCase,
             deleteAccountUseCase,
@@ -191,6 +194,7 @@ class AccountControllerTest {
     AccountController configuredController =
         new AccountController(
             createAccountUseCase,
+            changePrimaryAccount,
             getAccounts,
             updateAccountUseCase,
             deleteAccountUseCase,

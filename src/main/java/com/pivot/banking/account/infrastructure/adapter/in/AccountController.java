@@ -8,8 +8,10 @@ import com.pivot.banking.account.adapter.in.dto.AccountUpdateRequest;
 import com.pivot.banking.account.adapter.in.dto.Balance;
 import com.pivot.banking.account.adapter.in.dto.MovementReceipt;
 import com.pivot.banking.account.adapter.in.dto.OperationRequest;
+import com.pivot.banking.account.adapter.in.dto.PrimaryChangeRequest;
 import com.pivot.banking.account.adapter.in.dto.TransferReceipt;
 import com.pivot.banking.account.adapter.in.dto.TransferRequest;
+import com.pivot.banking.account.application.port.in.AccountUseCases.ChangePrimaryAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.DeleteAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.GetAccounts;
@@ -34,6 +36,7 @@ import reactor.core.publisher.Mono;
 public class AccountController implements AccountsApi {
 
   private final CreateAccount createAccount;
+  private final ChangePrimaryAccount changePrimaryAccount;
   private final GetAccounts getAccounts;
   private final UpdateAccount updateAccount;
   private final DeleteAccount deleteAccount;
@@ -46,6 +49,7 @@ public class AccountController implements AccountsApi {
   /** Creates the REST adapter with its use cases, mapper, and configured paging defaults. */
   public AccountController(
       CreateAccount createAccount,
+      ChangePrimaryAccount changePrimaryAccount,
       GetAccounts getAccounts,
       UpdateAccount updateAccount,
       DeleteAccount deleteAccount,
@@ -55,6 +59,7 @@ public class AccountController implements AccountsApi {
       @Value("${account.pagination.default-page:0}") int defaultPage,
       @Value("${account.pagination.default-size:20}") int defaultPageSize) {
     this.createAccount = createAccount;
+    this.changePrimaryAccount = changePrimaryAccount;
     this.getAccounts = getAccounts;
     this.updateAccount = updateAccount;
     this.deleteAccount = deleteAccount;
@@ -80,6 +85,22 @@ public class AccountController implements AccountsApi {
             account ->
                 ResponseEntity.created(URI.create("/api/v1/accounts/" + account.getId()))
                     .body(account));
+  }
+
+  /** Changes the primary flag and returns the updated account. */
+  @Override
+  public Mono<ResponseEntity<Account>> changeAccountPrimary(
+      UUID accountId, Mono<PrimaryChangeRequest> request, ServerWebExchange exchange) {
+    return request
+        .flatMap(
+            body ->
+                RxJava3Adapter.singleToMono(
+                    changePrimaryAccount.changePrimary(
+                        accountId,
+                        Boolean.TRUE.equals(body.getPrimary()),
+                        correlationId(exchange))))
+        .map(mapper::toResponse)
+        .map(ResponseEntity::ok);
   }
 
   /** Deletes an account and returns no content. */

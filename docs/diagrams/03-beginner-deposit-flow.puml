@@ -24,7 +24,7 @@ box "ADAPTADORES DE SALIDA\n(hablan con el mundo exterior)" #FFF4E0
 end box
 
 database "PostgreSQL\naccount_db" as DB
-participant "transaction-service\n(MongoDB)" as TxSvc
+participant "ms-transaction\n(MongoDB)" as TxSvc
 
 User -> Controller : POST /api/v1/accounts/{id}/deposits\n{ "amount": 100.00, "currency": "PEN" }
 note right of Controller

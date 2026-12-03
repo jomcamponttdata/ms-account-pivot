@@ -35,6 +35,11 @@ public final class AccountUseCases {
     Single<Account> update(UUID id, UpdateAccountCommand command);
   }
 
+  /** Changes which account is primary for its holders, emitting a lifecycle event. */
+  public interface ChangePrimaryAccount {
+    Single<Account> changePrimary(UUID id, boolean primary, String correlationId);
+  }
+
   /** Deletes an account. */
   public interface DeleteAccount {
     Completable delete(UUID id);
@@ -54,7 +59,8 @@ public final class AccountUseCases {
   /**
    * Data required to open one of the supported account products. The optional {@code
    * minimumDailyAverage} is customer-defined and defaults to zero; monthly verification is not
-   * implemented because daily balance history is not modeled.
+   * implemented because daily balance history is not modeled. The optional {@code primary} flag
+   * selects the account for debit-card association and defaults to false.
    */
   public record CreateAccountCommand(
       AccountType accountType,
@@ -66,7 +72,34 @@ public final class AccountUseCases {
       List<AuthorizedSigner> authorizedSigners,
       Money openingAmount,
       Money minimumDailyAverage,
-      String correlationId) {
+      String correlationId,
+      boolean primary) {
+    /** Creates a command with all fields except the primary flag, which defaults to false. */
+    public CreateAccountCommand(
+        AccountType accountType,
+        List<UUID> holders,
+        String currency,
+        Money maintenanceFee,
+        Integer maxMonthlyMovements,
+        Integer allowedMovementDay,
+        List<AuthorizedSigner> authorizedSigners,
+        Money openingAmount,
+        Money minimumDailyAverage,
+        String correlationId) {
+      this(
+          accountType,
+          holders,
+          currency,
+          maintenanceFee,
+          maxMonthlyMovements,
+          allowedMovementDay,
+          authorizedSigners,
+          openingAmount,
+          minimumDailyAverage,
+          correlationId,
+          false);
+    }
+
     /** Creates a command without an opening amount, daily-average minimum, or correlation id. */
     public CreateAccountCommand(
         AccountType accountType,
@@ -176,7 +209,8 @@ public final class AccountUseCases {
           authorizedSigners,
           openingAmount,
           minimumDailyAverage,
-          value);
+          value,
+          primary);
     }
   }
 

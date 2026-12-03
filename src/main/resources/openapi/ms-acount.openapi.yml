@@ -77,6 +77,11 @@ paths:
         must be nonnegative, and uses the account `currency`. Monthly verification is not
         implemented yet: it requires a daily balance history that the account model does not
         keep, so the value is stored but no rule is enforced against it.
+
+        The optional `primary` flag on SAVINGS and CHECKING accounts selects the customer's
+        primary account for debit-card association. It defaults to `false`. At most one primary
+        account is allowed per holder across all products: opening a second one is rejected with
+        422. FIXED_TERM accounts cannot be primary because their monthly movement is restricted.
         Conditional fields by account type:
         - SAVINGS requires `maxMonthlyMovements`.
         - CHECKING requires `maintenanceFee`.
@@ -187,6 +192,38 @@ paths:
           description: Account deleted
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/accounts/{accountId}/primary:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    patch:
+      tags: [Accounts]
+      operationId: changeAccountPrimary
+      summary: Change which account is primary for its holders
+      description: >-
+        Only SAVINGS and CHECKING accounts can be primary. At most one primary account is
+        allowed per holder. The change is published as a lifecycle event so downstream read
+        models can replace their cached snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrimaryChangeRequest'
+      responses:
+        '200':
+          description: Account updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
   /api/v1/accounts/{accountId}/balance:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -448,6 +485,14 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    PrimaryChangeRequest:
+      type: object
+      required: [primary]
+      additionalProperties: false
+      properties:
+        primary:
+          type: boolean
+          description: True to make this account primary, false to clear the flag.
     AccountType:
       type: string
       enum: [SAVINGS, CHECKING, FIXED_TERM]
@@ -505,6 +550,12 @@ components:
             Defaults to zero when omitted and must be nonnegative. The currency is the account
             `currency`. Monthly verification is not implemented yet: it requires a daily balance
             history that the account model does not keep, so the value is only stored, not enforced.
+        primary:
+          type: boolean
+          default: false
+          description: >-
+            Primary account for debit-card association. At most one primary account is allowed
+            per holder across all products. Not allowed for FIXED_TERM accounts.
         maxMonthlyMovements:
           type: integer
           minimum: 1
@@ -538,6 +589,12 @@ components:
             the configured minimum for this product. The currency is the account `currency`.
         maintenanceFee:
           $ref: '#/components/schemas/Amount'
+        primary:
+          type: boolean
+          default: false
+          description: >-
+            Primary account for debit-card association. At most one primary account is allowed
+            per holder across all products. Not allowed for FIXED_TERM accounts.
     FixedTermAccountCreateRequest:
       type: object
       required: [accountType, holders, allowedMovementDay]
@@ -608,6 +665,9 @@ components:
           $ref: '#/components/schemas/AccountType'
         balance:
           $ref: '#/components/schemas/Amount'
+        primary:
+          type: boolean
+          description: Primary account selected by the customer for debit-card association
         currency:
           $ref: '#/components/schemas/Currency'
         holders:

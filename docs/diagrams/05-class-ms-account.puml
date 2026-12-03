@@ -1,5 +1,5 @@
-@startuml 05-class-account-service
-title account-service - Diagrama de clases (hexagonal + Strategy)
+@startuml 05-class-ms-account
+title ms-account - Diagrama de clases (hexagonal + Strategy)
 
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -248,7 +248,7 @@ note bottom of R2dbcAccountRepositoryAdapter
   Unique constraints back the personal-customer account limits.
   Constraint violations are translated to DuplicateProductException
   and returned as HTTP 422. @Version remains for concurrent balance
-  updates and is independent of movement-service registration.
+  updates and is independent of ms-transaction registration.
 end note
 
 note bottom of Account
