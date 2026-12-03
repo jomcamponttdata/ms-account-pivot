@@ -13,6 +13,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
+import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.relational.core.mapping.Table;
 
 /** Relational persistence representation of an account aggregate's scalar fields. */
@@ -36,6 +37,7 @@ public class AccountEntity {
   private String movementsPeriod;
   @Version private Long version;
   private Instant createdAt;
+  @Column("is_primary") private boolean primary;
 
   /** Creates the scalar persistence record from an account aggregate. */
   public static AccountEntity fromDomain(Account account) {
@@ -52,7 +54,8 @@ public class AccountEntity {
         account.movementsInCurrentMonth(),
         account.movementsPeriod() == null ? null : account.movementsPeriod().toString(),
         account.version(),
-        account.createdAt());
+        account.createdAt(),
+        account.primary());
   }
 
   /** Rebuilds the account aggregate after loading its holder and signer relations. */
@@ -77,6 +80,7 @@ public class AccountEntity {
         movementsInCurrentMonth,
         movementsPeriod == null ? null : YearMonth.parse(movementsPeriod),
         version,
-        createdAt);
+        createdAt,
+        primary);
   }
 }

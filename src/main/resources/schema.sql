@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     movements_period VARCHAR(7),
     version BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL,
+    is_primary BOOLEAN NOT NULL DEFAULT false,
     CONSTRAINT ck_accounts_type CHECK (account_type IN ('SAVINGS', 'CHECKING', 'FIXED_TERM')),
     CONSTRAINT ck_accounts_balance_nonnegative CHECK (balance >= 0),
     CONSTRAINT ck_accounts_movements_nonnegative CHECK (movements_in_current_month >= 0),
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 
 -- schema.sql runs on every startup: add the optional column to databases created before it existed.
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS minimum_daily_average NUMERIC(19, 2);
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS account_holders (
     id UUID PRIMARY KEY,

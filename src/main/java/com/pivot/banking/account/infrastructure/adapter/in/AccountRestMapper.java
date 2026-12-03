@@ -38,7 +38,9 @@ public class AccountRestMapper {
           null,
           List.of(),
           toOptionalMoney(savings.getOpeningAmount(), savings.getCurrency()),
-          toOptionalMoney(savings.getMinimumDailyAverage(), savings.getCurrency()));
+          toOptionalMoney(savings.getMinimumDailyAverage(), savings.getCurrency()),
+          null,
+          Boolean.TRUE.equals(savings.getPrimary()));
     }
     if (request instanceof CheckingAccountCreateRequest checking) {
       return new CreateAccountCommand(
@@ -50,7 +52,9 @@ public class AccountRestMapper {
           null,
           toDomainSigners(checking.getAuthorizedSigners()),
           toOptionalMoney(checking.getOpeningAmount(), checking.getCurrency()),
-          null);
+          null,
+          null,
+          Boolean.TRUE.equals(checking.getPrimary()));
     }
     if (request instanceof FixedTermAccountCreateRequest fixedTerm) {
       return new CreateAccountCommand(
@@ -117,6 +121,7 @@ public class AccountRestMapper {
     response.setMaxMonthlyMovements(account.maxMonthlyMovements());
     response.setAllowedMovementDay(account.allowedMovementDay());
     response.setMovementsInCurrentMonth(account.movementsInCurrentMonth());
+    response.setPrimary(account.primary());
     return response;
   }
 

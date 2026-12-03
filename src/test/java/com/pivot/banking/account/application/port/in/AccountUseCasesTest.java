@@ -1,7 +1,9 @@
 package com.pivot.banking.account.application.port.in;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.pivot.banking.account.domain.AccountType;
 import com.pivot.banking.account.domain.Money;
@@ -73,6 +75,40 @@ class AccountUseCasesTest {
     // Assert
     assertEquals(minimum, command.minimumDailyAverage());
     assertEquals("minimum-request", command.correlationId());
+  }
+
+  @Test
+  void createCommandDefaultsPrimaryToFalse() {
+    // Arrange / Act
+    var command =
+        new AccountUseCases.CreateAccountCommand(
+            AccountType.SAVINGS, List.of(UUID.randomUUID()), "PEN", null, 10, null, List.of());
+
+    // Assert
+    assertFalse(command.primary());
+  }
+
+  @Test
+  void createCommandKeepsPrimaryWhenCorrelationIdIsAttached() {
+    // Arrange / Act
+    var command =
+        new AccountUseCases.CreateAccountCommand(
+                AccountType.CHECKING,
+                List.of(UUID.randomUUID()),
+                "PEN",
+                new Money(new BigDecimal("1.00"), "PEN"),
+                null,
+                null,
+                List.of(),
+                null,
+                null,
+                null,
+                true)
+            .withCorrelationId("primary-request");
+
+    // Assert
+    assertTrue(command.primary());
+    assertEquals("primary-request", command.correlationId());
   }
 
   @Test

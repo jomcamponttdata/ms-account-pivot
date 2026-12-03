@@ -1,5 +1,5 @@
-@startuml 09-sequence-account-service
-title account-service - Diagrama de secuencia
+@startuml 09-sequence-ms-account
+title ms-account - Diagrama de secuencia
 
 skinparam shadowing false
 skinparam sequenceMessageAlign center
@@ -12,8 +12,8 @@ participant "AccountRepositoryPort\n+ adaptador R2DBC" as Repo
 participant "CustomerGateway\n+ WebClientCustomerGateway" as CustomerGw
 participant "MovementGateway\n+ WebClientMovementGateway" as MovementGw
 database "PostgreSQL\naccount_db" as DB
-participant "customer-service" as CustomerSvc
-participant "transaction-service" as TransactionSvc
+participant "ms-customer" as CustomerSvc
+participant "ms-transaction" as TransactionSvc
 participant "CorrelationIdWebFilter\n(WebFilter, prioridad máxima)" as Correlation
 
 note over Controller, MovementGw
@@ -41,7 +41,7 @@ loop cada holder de la solicitud
   CustomerSvc --> CustomerGw : 200 Customer\n(customerType, status)\nX-Correlation-ID: {id}
   CustomerGw --> Service : monoToMaybe(...): Maybe<CustomerSnapshot>
 end
-alt customer-service responde 404
+alt ms-customer responde 404
   CustomerSvc --> CustomerGw : 404 Not Found\nX-Correlation-ID: {id}
   CustomerGw --> Service : CustomerNotFoundException
   Service --> Controller : Single.error(...)
@@ -289,6 +289,33 @@ else cuenta existente
 end
 note over Controller, User
   Solicitud inválida: 400 Bad Request.
+end note
+
+
+== Parte III: cuenta principal y eventos Kafka ==
+
+queue "Kafka\n(event bus)" as Kafka
+
+User -> Controller : PATCH /api/v1/accounts/{id}/primary\n{"primary": true|false}
+Controller -> Service : changePrimary(id, primary, correlationId)
+Service -> Repo : findById(id) y findAll(filtro por titular)
+Repo --> Service : Account actual + lista de cuentas del titular
+alt FIXED_TERM o mas de una principal inconsistente
+  Service --> Controller : BusinessRuleViolationException (422)
+  Controller --> User : 422 Business rule violated
+else cambio permitido
+  Service -> Repo : save(account.withPrimary(primary))
+  Repo -> DB : UPDATE is_primary + version (control optimista)
+  Service -> Kafka : banking.account.primary-changed.v1\n{accountId, balance, primary, previousPrimaryAccountId}
+  Service -> Kafka : banking.account.opened.v1 (al abrir como principal)
+  Controller --> User : 200 Account con primary actualizado
+end
+note over Service, Kafka
+  El read model de ms-debit-card se reconstruye desde
+  account.opened.v1 y primary-changed.v1 en account_snapshots;
+  Redis es cache-aside con TTL ACCOUNT_SNAPSHOT_TTL.
+  Publicacion en StreamBridge.send() programada en
+  Schedulers.boundedElastic() para no bloquear el event loop.
 end note
 
 @enduml

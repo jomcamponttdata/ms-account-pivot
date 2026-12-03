@@ -1,5 +1,6 @@
 package com.pivot.banking.account.application.service;
 
+import com.pivot.banking.account.application.port.in.AccountUseCases.ChangePrimaryAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.CreateAccountCommand;
 import com.pivot.banking.account.application.port.in.AccountUseCases.DeleteAccount;
@@ -11,12 +12,15 @@ import com.pivot.banking.account.application.port.in.AccountUseCases.TransferCom
 import com.pivot.banking.account.application.port.in.AccountUseCases.TransferReceipt;
 import com.pivot.banking.account.application.port.in.AccountUseCases.UpdateAccount;
 import com.pivot.banking.account.application.port.in.AccountUseCases.UpdateAccountCommand;
+import com.pivot.banking.account.application.port.out.AccountEventPublisher;
 import com.pivot.banking.account.application.port.out.AccountRepositoryPort;
 import com.pivot.banking.account.application.port.out.CreditCardGateway;
 import com.pivot.banking.account.application.port.out.CustomerGateway;
 import com.pivot.banking.account.application.port.out.MovementGateway;
 import com.pivot.banking.account.domain.Account;
 import com.pivot.banking.account.domain.AccountFilter;
+import com.pivot.banking.account.domain.AccountOpenedEvent;
+import com.pivot.banking.account.domain.AccountPrimaryChangedEvent;
 import com.pivot.banking.account.domain.AccountType;
 import com.pivot.banking.account.domain.CustomerProfile;
 import com.pivot.banking.account.domain.CustomerSnapshot;
@@ -37,12 +41,14 @@ import com.pivot.banking.account.domain.strategy.OpeningMinimumPolicyFactory;
 import com.pivot.banking.account.domain.strategy.TransferPolicy;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Flowable;
+import io.reactivex.rxjava3.core.Maybe;
 import io.reactivex.rxjava3.core.Single;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -55,9 +61,11 @@ public class AccountApplicationService
         UpdateAccount,
         DeleteAccount,
         OperateAccount,
-        TransferBetweenAccounts {
+        TransferBetweenAccounts,
+        ChangePrimaryAccount {
 
   private final AccountRepositoryPort repository;
+  private final AccountEventPublisher events;
   private final CustomerGateway customers;
   private final CreditCardGateway creditCards;
   private final MovementGateway movements;
@@ -70,11 +78,12 @@ public class AccountApplicationService
   private final int maxPageSize;
 
   /**
-   * Creates the service with persistence, downstream gateways, policies, and page-size
-   * configuration.
+   * Creates the service with persistence, event publishing, downstream gateways, policies, and
+   * page-size configuration.
    */
   public AccountApplicationService(
       AccountRepositoryPort repository,
+      AccountEventPublisher events,
       CustomerGateway customers,
       CreditCardGateway creditCards,
       MovementGateway movements,
@@ -86,6 +95,7 @@ public class AccountApplicationService
       TransferPolicy transferPolicy,
       @Value("${account.pagination.max-size:100}") int maxPageSize) {
     this.repository = repository;
+    this.events = events;
     this.customers = customers;
     this.creditCards = creditCards;
     this.movements = movements;
@@ -193,6 +203,82 @@ public class AccountApplicationService
                   .flatMap(
                       holderSnapshots -> validateAndUpdate(existing, command, holderSnapshots));
             });
+  }
+
+  /** Changes the primary account of its holders and publishes the lifecycle event. */
+  @Override
+  public Single<Account> changePrimary(UUID id, boolean primary, String correlationId) {
+    return repository
+        .findById(id)
+        .switchIfEmpty(Single.error(new AccountNotFoundException(id)))
+        .flatMap(
+            existing -> {
+              if (primary && existing.accountType() == AccountType.FIXED_TERM) {
+                return Single.error(
+                    new BusinessRuleViolationException("FIXED_TERM accounts cannot be primary"));
+              }
+              Completable validation =
+                  primary
+                      ? validateNoOtherPrimary(existing.holders(), id)
+                      : Completable.complete();
+              return currentPrimary(existing.holders(), id)
+                  .map(Optional::of)
+                  .defaultIfEmpty(Optional.empty())
+                  .flatMap(
+                      previous ->
+                          validation
+                              .andThen(repository.save(existing.withPrimary(primary)))
+                              .flatMap(
+                                  saved ->
+                                      events
+                                          .publishPrimaryChanged(
+                                              primaryChanged(
+                                                  saved, previous.orElse(null), correlationId))
+                                          .andThen(Single.just(saved))));
+            });
+  }
+
+  /** Returns the current primary account of the supplied holders, excluding one account. */
+  private Maybe<UUID> currentPrimary(List<UUID> holders, UUID excludedId) {
+    return Flowable.fromIterable(holders)
+        .concatMap(holderId -> repository.findAll(new AccountFilter(holderId, null), 0, 100))
+        .filter(account -> account.primary() && !account.id().equals(excludedId))
+        .map(Account::id)
+        .firstElement();
+  }
+
+  /**
+   * Allows a single existing primary account because the change replaces it atomically, and
+   * rejects inconsistent read models with more than one primary per holder.
+   */
+  private Completable validateNoOtherPrimary(List<UUID> holders, UUID excludedId) {
+    return Flowable.fromIterable(holders)
+        .concatMap(holderId -> repository.findAll(new AccountFilter(holderId, null), 0, 100))
+        .filter(account -> account.primary() && !account.id().equals(excludedId))
+        .toList()
+        .flatMapCompletable(
+            others ->
+                others.size() > 1
+                    ? Completable.error(
+                        new BusinessRuleViolationException(
+                            "Each holder may have at most one primary account"))
+                    : Completable.complete());
+  }
+
+  /** Builds the primary-changed event with the balance needed by downstream read models. */
+  private AccountPrimaryChangedEvent primaryChanged(
+      Account saved, UUID previousPrimaryAccountId, String correlationId) {
+    return new AccountPrimaryChangedEvent(
+        saved.id(),
+        saved.holders().get(0),
+        saved.holders(),
+        saved.accountType().name(),
+        saved.balance().currency(),
+        saved.balance().amount(),
+        saved.primary(),
+        previousPrimaryAccountId,
+        Instant.now(),
+        correlationId);
   }
 
   /** Deletes an account and its relations. */
@@ -407,41 +493,116 @@ public class AccountApplicationService
             minimumDailyAverage,
             profilePolicy.effectiveMaintenanceFee(command.maintenanceFee()));
     Single<List<Account>> existingAccounts =
-        holderType == CustomerType.PERSONAL && command.accountType() != AccountType.FIXED_TERM
-            ? repository
-                .findAll(new AccountFilter(command.holders().get(0), command.accountType()), 0, 100)
-                .toList()
-            : Single.just(List.of());
-    return existingAccounts.flatMap(
-        existing -> {
-          creationPolicies.get(holderType).validate(accountCandidate, holderSnapshots, existing);
-          profilePolicy.validate(accountCandidate, holderSnapshots);
-          Single<Boolean> cardsAvailable =
-              profilePolicy.requiresCreditCard()
-                  ? Flowable.fromIterable(command.holders())
-                      .concatMapSingle(
-                          holderId -> creditCards.hasCard(holderId, command.correlationId()))
-                      .all(hasCard -> hasCard)
-                  : Single.just(true);
-          return cardsAvailable.flatMap(
-              hasCards -> {
-                if (!hasCards) {
-                  return Single.error(
+        Single.defer(
+            () ->
+                holderType == CustomerType.PERSONAL
+                        && command.accountType() != AccountType.FIXED_TERM
+                    ? repository
+                        .findAll(
+                            new AccountFilter(command.holders().get(0), command.accountType()),
+                            0,
+                            100)
+                        .toList()
+                    : Single.just(List.of()));
+    return validatePrimary(command)
+        .andThen(
+            existingAccounts.flatMap(
+                existing -> {
+                  creationPolicies
+                      .get(holderType)
+                      .validate(accountCandidate, holderSnapshots, existing);
+                  profilePolicy.validate(accountCandidate, holderSnapshots);
+                  Single<Boolean> cardsAvailable =
+                      profilePolicy.requiresCreditCard()
+                          ? Flowable.fromIterable(command.holders())
+                              .concatMapSingle(
+                                  holderId ->
+                                      creditCards.hasCard(holderId, command.correlationId()))
+                              .all(hasCard -> hasCard)
+                          : Single.just(true);
+                  return cardsAvailable.flatMap(
+                      hasCards -> {
+                        if (!hasCards) {
+                          return Single.error(
+                              new BusinessRuleViolationException(
+                                  "All account holders must have a credit card"));
+                        }
+                        return Single.defer(
+                            () -> {
+                              if (holderType == CustomerType.PERSONAL
+                                  && !accountCandidate.authorizedSigners().isEmpty()) {
+                                return Single.error(
+                                    new BusinessRuleViolationException(
+                                        "Authorized signers are supported only for business"
+                                            + " accounts"));
+                              }
+                              return repository
+                                  .save(accountCandidate)
+                                  .flatMap(saved -> publishCreatedEvents(saved, command));
+                            });
+                      });
+                }));
+  }
+
+  /** Publishes the opened event after persistence and the primary event when applicable. */
+  private Single<Account> publishCreatedEvents(Account saved, CreateAccountCommand command) {
+    Completable opened =
+        events.publishOpened(
+            new AccountOpenedEvent(
+                saved.id(),
+                saved.holders().get(0),
+                saved.holders(),
+                saved.accountType(),
+                saved.balance().currency(),
+                saved.balance().amount(),
+                saved.primary(),
+                saved.createdAt(),
+                command.correlationId()));
+    if (!saved.primary()) {
+      return opened.andThen(Single.just(saved));
+    }
+    Completable primaryChanged =
+        events.publishPrimaryChanged(
+            new AccountPrimaryChangedEvent(
+                saved.id(),
+                saved.holders().get(0),
+                saved.holders(),
+                saved.accountType().name(),
+                saved.balance().currency(),
+                saved.balance().amount(),
+                true,
+                null,
+                saved.createdAt(),
+                command.correlationId()));
+    return opened.andThen(primaryChanged).andThen(Single.just(saved));
+  }
+
+  /**
+   * Ensures a primary account is permitted for the product and that no holder of the new account
+   * already owns one. Non-primary requests bypass the query so existing behavior is unchanged.
+   */
+  private Completable validatePrimary(CreateAccountCommand command) {
+    if (!command.primary()) {
+      return Completable.complete();
+    }
+    if (command.accountType() == AccountType.FIXED_TERM) {
+      return Completable.error(
+          new BusinessRuleViolationException("FIXED_TERM accounts cannot be primary"));
+    }
+    return Flowable.fromIterable(command.holders())
+        .concatMapSingle(
+            holderId -> repository.findAll(new AccountFilter(holderId, null), 0, 100).toList())
+        .toList()
+        .flatMapCompletable(
+            accountsByHolder -> {
+              boolean alreadyPrimary =
+                  accountsByHolder.stream().flatMap(List::stream).anyMatch(Account::primary);
+              return alreadyPrimary
+                  ? Completable.error(
                       new BusinessRuleViolationException(
-                          "All account holders must have a credit card"));
-                }
-                return Single.defer(
-                    () -> {
-                      if (holderType == CustomerType.PERSONAL
-                          && !accountCandidate.authorizedSigners().isEmpty()) {
-                        return Single.error(
-                            new BusinessRuleViolationException(
-                                "Authorized signers are supported only for business accounts"));
-                      }
-                      return repository.save(accountCandidate);
-                    });
-              });
-        });
+                          "Each holder may have at most one primary account"))
+                  : Completable.complete();
+            });
   }
 
   /** Returns the shared profile only when every holder has that same profile. */
@@ -563,7 +724,7 @@ public class AccountApplicationService
       Money openingAmount,
       Money minimumDailyAverage,
       Money maintenanceFee) {
-    return new Account(
+    return Account.create(
         UUID.randomUUID(),
         UUID.randomUUID().toString().replace("-", ""),
         command.accountType(),
@@ -575,10 +736,9 @@ public class AccountApplicationService
         maintenanceFee,
         command.maxMonthlyMovements(),
         command.allowedMovementDay(),
-        0,
         YearMonth.from(LocalDate.now()),
-        null,
-        Instant.now());
+        Instant.now(),
+        command.primary());
   }
 
   /** Resolves the account currency, defaulting to PEN when omitted. */
